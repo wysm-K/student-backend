@@ -71,8 +71,7 @@ public class InboundService {
     }
 
     public InboundOrder complete(Long orderId) { // 路径上只有主键，没有新的数量
-        // 第一步复现：on/off 两侧都先走现有写法，日志里能看出这次请求用的哪个开关。
-        // 第三步修复时，on 的一侧要在这里用数据库挡住第二次完成。
+        // on：和出库一样用库存行上的 version 做乐观锁，让后到的一次失败；off：保留原写法，用来复现同时完成两次。
         log.info("完成入库，inbound-complete-once={}", switches.inboundCompleteOnce() ? "on" : "off");
         InboundOrderEntity order = requireDraft(orderId); // 不是草稿就不能再完成一次
         List<InboundOrderLineEntity> lines = lineMapper.listByOrderId(order.getId()); // 这张单上已经加过的行
@@ -95,11 +94,21 @@ public class InboundService {
             row.setSkuId(skuId); // 哪一种货
             row.setLocationId(locationId); // 哪一个格子
             row.setQuantity(quantity); // 第一次的数量就是这一行的数量
-            row.setVersion(0); // 先写入。乐观锁以后再拿它做更新条件
+            row.setVersion(0); // 从 0 开始，乐观锁更新时会带上它
             inventoryMapper.insert(row); // 唯一键是货品主键 + 库位主键，同一个格子不会有第二行
             return;
         }
-        inventoryMapper.addQuantity(skuId, locationId, quantity); // 已有这一行：quantity 加上，version 加一
+        if (switches.inboundCompleteOnce()) { // on：和出库 updateQuantityIfVersion 一样，带上读到的 version
+            // 只有 version 还等于刚才读到的那一版，才把库存加上去并把 version 加一。
+            // 别人先完成时 version 已经变了，影响行数为 0，这里抛异常让 @Transactional 回滚库存和流水。
+            int updated = inventoryMapper.addQuantityIfVersion(skuId, locationId, quantity, existing.getVersion());
+            if (updated == 0) {
+                throw new BusinessException("STOCK_CONFLICT", "STOCK_CONFLICT：库存已被别人改过");
+            }
+            log.info("入库加数量 {}，影响行数 {}", quantity, updated);
+        } else { // off：原来的写法，只按货品 + 库位累加，两次完成都能成功，用来复现
+            inventoryMapper.addQuantity(skuId, locationId, quantity);
+        }
     }
 
     private void writeFlow(String orderNo, InboundOrderLineEntity line) {
