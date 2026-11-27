@@ -16,6 +16,8 @@ import com.eurasia.pro_skill.mapper.StockFlowMapper;
 import com.eurasia.pro_skill.mapper.SkuMapper;
 import com.eurasia.pro_skill.mapper.WarehouseLocationMapper;
 import lombok.RequiredArgsConstructor;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -28,12 +30,15 @@ import java.util.List;
 @Transactional // 这个类里的方法默认开一个事务。complete 里加库存和改状态一起提交，失败就一起撤回
 public class InboundService {
 
+    private static final Logger log = LoggerFactory.getLogger(InboundService.class);
+
     private final InboundOrderMapper orderMapper; // 写 inbound_order
     private final InboundOrderLineMapper lineMapper; // 写 inbound_order_line
     private final SkuMapper skuMapper; // 按编码或主键找货品
     private final WarehouseLocationMapper locationMapper; // 按编码或主键找库位
     private final InventoryMapper inventoryMapper; // 按货品 + 库位记账
     private final StockFlowMapper stockFlowMapper; // 写流水，和入库同一次提交
+    private final LessonSwitches switches; // 课堂开关：off 走现有写法，用来复现同时完成两次
 
     public InboundOrder create() { // 没有页面字段。单号和状态都在这里生成
         InboundOrderEntity entity = new InboundOrderEntity(); // 准备要插入的那一行，此时还没有 id
@@ -66,6 +71,9 @@ public class InboundService {
     }
 
     public InboundOrder complete(Long orderId) { // 路径上只有主键，没有新的数量
+        // 第一步复现：on/off 两侧都先走现有写法，日志里能看出这次请求用的哪个开关。
+        // 第三步修复时，on 的一侧要在这里用数据库挡住第二次完成。
+        log.info("完成入库，inbound-complete-once={}", switches.inboundCompleteOnce() ? "on" : "off");
         InboundOrderEntity order = requireDraft(orderId); // 不是草稿就不能再完成一次
         List<InboundOrderLineEntity> lines = lineMapper.listByOrderId(order.getId()); // 这张单上已经加过的行
         if (lines.isEmpty()) { // 没有行就没有数量可记

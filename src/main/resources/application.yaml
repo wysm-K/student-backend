@@ -52,6 +52,8 @@ logging:
 # trace-id：off 不写入请求号；on 写入 MDC 和响应头 X-Trace-Id。
 # optimistic-lock：on 更新库存时带上读到的 version，对不上返回 STOCK_CONFLICT；off 只按 id 改，演示两次同时出库只扣一次。
 # outbound-read-pause-ms：出库读到数量后停多少毫秒。演示两次请求同时读到旧数时设成 3000。
+# inbound-complete-once：on 同一张入库单只能完成一次；off 走现在的写法，演示同一张单被同时完成两次、库存加两遍。
+#   启动时可用 --app.lesson.inbound-complete-once=off 覆盖。
 # datasource-host：本机进程用 localhost；容器里必须是 Compose 服务名 mysql。
 db:
   name: pro_skill
@@ -63,6 +65,7 @@ app:
     trace-id: off
     optimistic-lock: on
     outbound-read-pause-ms: 1000
+    inbound-complete-once: on
     datasource-host: localhost
   jwt:
     # 256-bit Base64 编码的 HMAC-SHA256 签名密钥（生产环境请通过环境变量覆盖）
