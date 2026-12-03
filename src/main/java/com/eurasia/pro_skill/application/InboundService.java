@@ -16,8 +16,6 @@ import com.eurasia.pro_skill.mapper.StockFlowMapper;
 import com.eurasia.pro_skill.mapper.SkuMapper;
 import com.eurasia.pro_skill.mapper.WarehouseLocationMapper;
 import lombok.RequiredArgsConstructor;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -30,15 +28,13 @@ import java.util.List;
 @Transactional // 这个类里的方法默认开一个事务。complete 里加库存和改状态一起提交，失败就一起撤回
 public class InboundService {
 
-    private static final Logger log = LoggerFactory.getLogger(InboundService.class);
-
     private final InboundOrderMapper orderMapper; // 写 inbound_order
     private final InboundOrderLineMapper lineMapper; // 写 inbound_order_line
     private final SkuMapper skuMapper; // 按编码或主键找货品
     private final WarehouseLocationMapper locationMapper; // 按编码或主键找库位
     private final InventoryMapper inventoryMapper; // 按货品 + 库位记账
     private final StockFlowMapper stockFlowMapper; // 写流水，和入库同一次提交
-    private final LessonSwitches switches; // 课堂开关：off 走现有写法，用来复现同时完成两次
+    private final LessonSwitches switches;
 
     public InboundOrder create() { // 没有页面字段。单号和状态都在这里生成
         InboundOrderEntity entity = new InboundOrderEntity(); // 准备要插入的那一行，此时还没有 id
@@ -70,21 +66,42 @@ public class InboundService {
         return toDomain(order); // 把这张单和它的全部行一起返回
     }
 
-    public InboundOrder complete(Long orderId) { // 路径上只有主键，没有新的数量
-        // on：和出库一样用库存行上的 version 做乐观锁，让后到的一次失败；off：保留原写法，用来复现同时完成两次。
-        log.info("完成入库，inbound-complete-once={}", switches.inboundCompleteOnce() ? "on" : "off");
-        InboundOrderEntity order = requireDraft(orderId); // 不是草稿就不能再完成一次
-        List<InboundOrderLineEntity> lines = lineMapper.listByOrderId(order.getId()); // 这张单上已经加过的行
-        if (lines.isEmpty()) { // 没有行就没有数量可记
+    public InboundOrder complete(Long orderId) {
+        InboundOrderEntity order = requireDraft(orderId);
+        List<InboundOrderLineEntity> lines = lineMapper.listByOrderId(order.getId());
+        if (lines.isEmpty()) {
             throw new BusinessException("INBOUND_LINE_REQUIRED", "入库单还没有行");
         }
-        for (InboundOrderLineEntity line : lines) { // 每一行单独记到自己的货品和库位
-            addInventory(line.getSkuId(), line.getLocationId(), line.getQuantity());
-            writeFlow(order.getOrderNo(), line); // 流水，和下面改状态在同一个事务里
+
+        pauseAfterRead(); // 课堂复现用。默认 0 毫秒，不停；停在读到单据之后、抢占状态之前
+
+        if (switches.inboundCompleteOnce()) {
+            // 数据库原子抢占状态：只有数据库当前状态是 DRAFT 才更新成功，跨多实例有效，不依赖 JVM 锁
+            int updated = orderMapper.updateStatusIfCurrent(
+                    order.getId(),
+                    InboundOrder.DRAFT,
+                    InboundOrder.COMPLETED
+            );
+            if (updated == 0) {
+                // 更新行数为 0，说明已经被其他并发请求完成，直接抛出指定错误，不再写库存、流水
+                throw new BusinessException("INBOUND_NOT_DRAFT", "入库单已被完成：" + order.getOrderNo());
+            }
+            order.setStatus(InboundOrder.COMPLETED);
         }
-        order.setStatus(InboundOrder.COMPLETED); // 数量记下之后，同一事务里把草稿改成完成
-        orderMapper.updateStatus(order); // SQL 只改 status 这一列
-        return toDomain(orderMapper.getById(order.getId())); // 再查一次，返回的 status 是 COMPLETED
+
+        // 开关 on：抢占成功才往下执行；开关 off：直接走旧流程
+        for (InboundOrderLineEntity line : lines) {
+            addInventory(line.getSkuId(), line.getLocationId(), line.getQuantity());
+            writeFlow(order.getOrderNo(), line);
+        }
+
+        if (!switches.inboundCompleteOnce()) {
+            // 关闭开关：保留原有逻辑，无条件更新状态，用来复现并发重复入库
+            order.setStatus(InboundOrder.COMPLETED);
+            orderMapper.updateStatus(order);
+        }
+
+        return toDomain(orderMapper.getById(order.getId()));
     }
 
     private void addInventory(Long skuId, Long locationId, int quantity) {
@@ -94,21 +111,11 @@ public class InboundService {
             row.setSkuId(skuId); // 哪一种货
             row.setLocationId(locationId); // 哪一个格子
             row.setQuantity(quantity); // 第一次的数量就是这一行的数量
-            row.setVersion(0); // 从 0 开始，乐观锁更新时会带上它
+            row.setVersion(0); // 先写入。乐观锁以后再拿它做更新条件
             inventoryMapper.insert(row); // 唯一键是货品主键 + 库位主键，同一个格子不会有第二行
             return;
         }
-        if (switches.inboundCompleteOnce()) { // on：和出库 updateQuantityIfVersion 一样，带上读到的 version
-            // 只有 version 还等于刚才读到的那一版，才把库存加上去并把 version 加一。
-            // 别人先完成时 version 已经变了，影响行数为 0，这里抛异常让 @Transactional 回滚库存和流水。
-            int updated = inventoryMapper.addQuantityIfVersion(skuId, locationId, quantity, existing.getVersion());
-            if (updated == 0) {
-                throw new BusinessException("STOCK_CONFLICT", "STOCK_CONFLICT：库存已被别人改过");
-            }
-            log.info("入库加数量 {}，影响行数 {}", quantity, updated);
-        } else { // off：原来的写法，只按货品 + 库位累加，两次完成都能成功，用来复现
-            inventoryMapper.addQuantity(skuId, locationId, quantity);
-        }
+        inventoryMapper.addQuantity(skuId, locationId, quantity); // 已有这一行：quantity 加上，version 加一
     }
 
     private void writeFlow(String orderNo, InboundOrderLineEntity line) {
@@ -117,8 +124,20 @@ public class InboundService {
         row.setSkuId(line.getSkuId()); // 写进 sku_id：来自入库行
         row.setLocationId(line.getLocationId()); // 写进 location_id：来自入库行
         row.setQuantity(line.getQuantity()); // 写进 quantity：这一行入库的数量
-        row.setCreatedAt(java.time.LocalDateTime.now()); // 写进 created_at
+        row.setCreatedAt(LocalDateTime.now()); // 写进 created_at
         stockFlowMapper.insert(row); // 还没提交。主事务回滚时，这一行一起没了
+    }
+
+    private void pauseAfterRead() {
+        long pause = switches.inboundReadPauseMs(); // 来自 app.lesson.inbound-read-pause-ms
+        if (pause <= 0) { // 默认 0，不停
+            return;
+        }
+        try {
+            Thread.sleep(pause); // 停在读到单据、还没抢占状态之前，让另一次请求这时也读到同一张草稿单
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt(); // 保留中断标记，交给外层处理
+        }
     }
 
     private InboundOrderEntity requireDraft(Long orderId) {

@@ -1,24 +1,12 @@
 package com.eurasia.pro_skill.mapper;
 
 import com.eurasia.pro_skill.entity.InboundOrderEntity;
-import org.apache.ibatis.annotations.Insert;
-import org.apache.ibatis.annotations.Mapper;
-import org.apache.ibatis.annotations.Options;
-import org.apache.ibatis.annotations.Select;
-import org.apache.ibatis.annotations.Update;
+import org.apache.ibatis.annotations.*;
 
 // SQL 只写在这一层。#{属性名} 取的是参数对象上的同名属性。
 @Mapper // 让 MyBatis 为这个接口生成实现
 public interface InboundOrderMapper {
 
-    // 插入一张草稿。括号里没有 id，id 是自增主键，插入时不传。
-    // #{orderNo} 取出 entity 的 orderNo。#{status}、#{createdAt} 同样取出同名属性。
-    @Insert("INSERT INTO inbound_order (order_no, status, created_at) VALUES (#{orderNo}, #{status}, #{createdAt})")
-    @Options(useGeneratedKeys = true, keyProperty = "id") // 插入后把 MySQL 生成的主键写进 entity.setId
-    int insert(InboundOrderEntity entity); // 返回值是写下了几行。成功是 1，不是主键
-
-    // 插入时单号先占着 PENDING。拿到主键后改成 IN-主键。
-    // #{orderNo} 是新单号，#{id} 是刚生成的主键。
     @Update("UPDATE inbound_order SET order_no = #{orderNo} WHERE id = #{id}")
     int updateOrderNo(InboundOrderEntity entity); // 改到这一行就返回 1
 
@@ -26,7 +14,22 @@ public interface InboundOrderMapper {
     @Update("UPDATE inbound_order SET status = #{status} WHERE id = #{id}")
     int updateStatus(InboundOrderEntity entity); // 改到这一行就返回 1
 
+    /**
+     * 只有数据库里的状态仍等于 currentStatus，才把它改成 nextStatus。
+     * 两个请求同时完成同一张单时，先到的更新返回 1；后到的因状态已变更返回 0。
+     */
+    @Update("UPDATE inbound_order SET status = #{nextStatus} " +
+            "WHERE id = #{id} AND status = #{currentStatus}")
+    int updateStatusIfCurrent(@Param("id") Long id,
+                              @Param("currentStatus") String currentStatus,
+                              @Param("nextStatus") String nextStatus);
+
     // #{id} 是调用时传入的主键，不是写死的 1。查不到返回 null。
     @Select("SELECT * FROM inbound_order WHERE id = #{id}")
     InboundOrderEntity getById(Long id);
+
+    // 插入草稿。列清单里没有 id，id 由 MySQL 自增，useGeneratedKeys 把主键写回 entity.id。
+    @Insert("INSERT INTO inbound_order (order_no, status, created_at) VALUES (#{orderNo}, #{status}, #{createdAt})")
+    @Options(useGeneratedKeys = true, keyProperty = "id")
+    int insert(InboundOrderEntity entity);
 }

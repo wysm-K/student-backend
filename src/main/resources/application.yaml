@@ -66,7 +66,8 @@ app:
     trace-id: off
     optimistic-lock: on
     outbound-read-pause-ms: 0
-    inbound-complete-once: off
+    inbound-complete-once: on
+    inbound-read-pause-ms: 0
     datasource-host: localhost
   jwt:
     # 256-bit Base64 编码的 HMAC-SHA256 签名密钥（生产环境请通过环境变量覆盖）
