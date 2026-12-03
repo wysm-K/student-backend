@@ -38,14 +38,6 @@ public interface InventoryMapper {
     @Update("UPDATE inventory SET quantity = quantity + #{delta}, version = version + 1 WHERE sku_id = #{skuId} AND location_id = #{locationId}")
     int addQuantity(@Param("skuId") Long skuId, @Param("locationId") Long locationId, @Param("delta") int delta);
 
-    /**
-     * 入库完成时的乐观锁版本：数量还是加上 #{delta}，但多一个 version 条件。
-     * #{skuId}、#{locationId}、#{delta} 来自入库行；#{version} 来自 getBySkuAndLocation 读到的库存行。
-     * 只有 version 还等于读到的那一版才写得进去：返回 1 是抢到了，0 是别人先改过这一行。
-     */
-    @Update("UPDATE inventory SET quantity = quantity + #{delta}, version = version + 1 WHERE sku_id = #{skuId} AND location_id = #{locationId} AND version = #{version}")
-    int addQuantityIfVersion(@Param("skuId") Long skuId, @Param("locationId") Long locationId, @Param("delta") int delta, @Param("version") int version);
-
     // #{id} 是 inventory 这一行的主键。出库前先把整行读出来。
     @Select("SELECT * FROM inventory WHERE id = #{id}")
     InventoryEntity getById(Long id);

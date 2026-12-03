@@ -1,7 +1,11 @@
 package com.eurasia.pro_skill.mapper;
 
 import com.eurasia.pro_skill.entity.InboundOrderEntity;
-import org.apache.ibatis.annotations.*;
+import org.apache.ibatis.annotations.Insert;
+import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Options;
+import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.Update;
 
 // SQL 只写在这一层。#{属性名} 取的是参数对象上的同名属性。
 @Mapper // 让 MyBatis 为这个接口生成实现
@@ -25,7 +29,4 @@ public interface InboundOrderMapper {
     // #{id} 是调用时传入的主键，不是写死的 1。查不到返回 null。
     @Select("SELECT * FROM inbound_order WHERE id = #{id}")
     InboundOrderEntity getById(Long id);
-
-    int updateStatusAtomic(@Param("id") Long id, @Param("oldStatus") String oldStatus, @Param("newStatus") String newStatus);
-
 }
